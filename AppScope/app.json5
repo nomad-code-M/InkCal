@@ -1,0 +1,11 @@
+{
+  "app": {
+    "bundleName": "com.nomadcodeming.inkcal",  // 应用唯一标识：改为自己的包名
+    "vendor": "nomadcodeming",                 // 开发者标识：改为自己的
+    "versionCode": 100,                        // 内部版本号：墨历（InkCal）从 100 起，后续发版递增（101、102…）
+    "versionName": "0.1.0",                    // 展示版本号：墨历首个版本
+    "buildVersion": "1",                       // 构建版本：保持默认
+    "icon": "$media:layered_image",            // 应用图标：保持
+    "label": "$string:app_name"                // 应用名：引用 string.json，下一步改
+  }
+}

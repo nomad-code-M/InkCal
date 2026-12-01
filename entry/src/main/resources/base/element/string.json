@@ -1,0 +1,76 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "同步日历：以同步为核心的日历应用"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "同步日历主界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "同步日历"
+    },
+    {
+      "name": "perm_read_calendar",
+      "value": "读取系统日历日程，用于在日历视图中混合展示"
+    },
+    {
+      "name": "perm_write_calendar",
+      "value": "写入系统日历，用于把您选择的 CalDAV 日历本镜像到系统日历，让小艺、桌面日历卡片和手表也能看到您的日程"
+    },
+    {
+      "name": "perm_read_whole_calendar",
+      "value": "读取所有日历账户的日程，用于在日历中统一展示"
+    },
+    {
+      "name": "card_ability_desc",
+      "value": "同步日历服务卡片"
+    },
+    {
+      "name": "card_desc",
+      "value": "按时间轴展示今天的日程"
+    },
+    {
+      "name": "card_2x2_name",
+      "value": "今日速览"
+    },
+    {
+      "name": "card_2x4_name",
+      "value": "正在进行"
+    },
+    {
+      "name": "card_4x4_name",
+      "value": "今日时间轴"
+    },
+    {
+      "name": "card_6x4_name",
+      "value": "全天时间轴"
+    },
+    {
+      "name": "sync_work_desc",
+      "value": "日历后台兜底同步任务"
+    },
+    {
+      "name": "todo_card_2x2_name",
+      "value": "待办 2×2"
+    },
+    {
+      "name": "todo_card_2x4_name",
+      "value": "待办 2×4"
+    },
+    {
+      "name": "todo_card_4x4_name",
+      "value": "待办 4×4"
+    },
+    {
+      "name": "todo_card_6x4_name",
+      "value": "待办 6×4"
+    },
+    {
+      "name": "todo_card_desc",
+      "value": "待办服务卡片：查看未完成待办，可直接点击完成"
+    }
+  ]
+}

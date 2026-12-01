@@ -1,0 +1,10 @@
+{
+  "modelVersion": "26.0.0",
+  "description": "InkCal 墨历：鸿蒙 CalDAV 聚合应用，推送日程与待办到 Kindle 墨水屏，支持双向勾选同步。",
+  "dependencies": {
+  },
+  "devDependencies": {
+    "@ohos/hypium": "1.0.25",
+    "@ohos/hamock": "1.0.0"
+  }
+}
