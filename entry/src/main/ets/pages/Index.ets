@@ -1,5 +1,5 @@
 // entry/src/main/ets/pages/Index.ets
-// 同步日历主界面：月视图（左右滑动翻月）/ 周视图 / 日视图 / 日程列表
+// 墨历主界面：月视图（左右滑动翻月）/ 周视图 / 日视图 / 日程列表
 // 混合展示 DAV 与系统日历；每分钟自动同步；可"回到今天"
 import { curves, display, router, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
@@ -1359,7 +1359,7 @@ struct Index {
         .fontColor($r('app.color.text_primary'))
         .width('100%')
         .margin({ top: 40 })
-      Text('欢迎使用「同步日历」。在使用前，请阅读并同意以下条款。')
+      Text('欢迎使用「墨历」。在使用前，请阅读并同意以下条款。')
         .fontSize(14)
         .fontColor($r('app.color.text_primary'))
         .width('100%')
@@ -1474,7 +1474,7 @@ struct Index {
         .height(32)
         .borderRadius(8)
         .objectFit(ImageFit.Cover)
-      Text('同步日历')
+      Text('墨历')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))

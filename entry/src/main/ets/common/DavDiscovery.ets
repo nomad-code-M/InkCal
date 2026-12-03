@@ -234,6 +234,13 @@ export class DavDiscovery {
     push(`${prefix}/${u}/`);
     // Baïkal
     push(`${prefix}/dav.php/calendars/${u}/`);
+    // ⭐ 钉钉：https://calendar.dingtalk.com/dav/<用户名>/primary/
+    // prefix 可能已含 /dav（用户填到 .../dav/ 时），避免拼成 /dav/dav/
+    if (/\/dav$/i.test(prefix)) {
+      push(`${prefix}/${u}/primary/`);
+    } else {
+      push(`${prefix}/dav/${u}/primary/`);
+    }
     // 通用：直接在根下找
     push(`${prefix}/`);
     return out;

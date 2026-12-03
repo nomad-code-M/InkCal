@@ -118,14 +118,21 @@ struct AddAccountPage {
       if (code === 405) {
         const cap: DavCapability = await DavDiscovery.optionsCapability(serverUrl, authHeader);
         if (!cap.isDav) {
-          this.statusMsg = '这个地址不是 CalDAV 端点（服务器不接受 WebDAV 方法，返回 405）。\n\n'
-            + '请填写「日历家目录」而不是 DAV 根或网页链接，例如：\n'
-            + 'https://你的域名/remote.php/dav/calendars/你的用户名/\n\n'
-            + '（也可以直接填域名，下一步会自动尝试发现）';
+          // 只填域名（站点根路径）返回 405 属正常，放行让下一步自动补全，不报错退出；
+          // 钉钉 calendar.dingtalk.com 正是此类，此前被此处误判为分享链接而拒绝。
+          if (DavDiscovery.looksIncomplete(serverUrl)) {
+            this.statusMsg = '连接成功，正在自动定位日历地址…';
+            this.statusOk = true;
+            return true;                       // 放行：进入日历本发现流程
+          }
+          // 真正的非 DAV 地址（分享链接等）保留原报错
+          this.statusMsg = '这个地址不是 CalDAV 端点（返回 405）。请填写完整地址，例如：\n'
+            + 'https://你的域名/remote.php/dav/calendars/你的用户名/';
           this.statusOk = false;
           return false;
         }
       }
+
       if (code >= 200 && code < 500) {
         // ⭐ 即使可连，也顺手提示"地址看起来不完整"，让用户提前知道下一步会自动补全
         if (DavDiscovery.looksIncomplete(serverUrl)) {
