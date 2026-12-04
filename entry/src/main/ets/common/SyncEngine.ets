@@ -208,23 +208,39 @@ export class SyncEngine {
       //    导致待办数据从来不会从服务器拉下来 ——
       //    用户取消勾选本（触发 pruneStaleHrefs 清行）后再勾回来，待办就永久消失了。
       //    放在这里（VEVENT 处理之前）单独走一遍，不影响原有日程逻辑。
-      try {
-        const todoItems: RemoteItem[] = await DavClient.reportTodos(href, auth);
-        if (todoItems.length > 0) {
-          const todoRemote: RemoteEvent[] = [];
-          for (const ti of todoItems) {
-            try {
-              const raw: string = await DavClient.getRawStrict(ti.href, auth);
-              const parsed: RemoteEvent[] = IcsUtil.parseTodos(raw);
-              for (const pr of parsed) {
-                pr.etag = ti.etag;
-                todoRemote.push(pr);
+        try {
+          const isFeishuTodo: boolean = /feishu\.cn|larkoffice\.com/i.test(acc.serverUrl);
+          const todoItems: RemoteItem[] = isFeishuTodo
+            ? await DavClient.reportTodoEtags(href, auth)   // 飞书：只取指纹，不带 calendar-data
+            : await DavClient.reportTodos(href, auth);      // 标准服务器：原逻辑不动
+          if (todoItems.length > 0) {
+            const todoRemote: RemoteEvent[] = [];
+            if (isFeishuTodo) {
+              // 飞书：multiget 一次批量取回待办正文（ti.ics 由 reportRaw 从 calendar-data 解析）
+              const withIcs: RemoteItem[] = await DavClient.reportMultiget(href, todoItems, auth);
+              for (const ti of withIcs) {
+                const parsed: RemoteEvent[] = IcsUtil.parseTodos(ti.ics);
+                for (const pr of parsed) {
+                  pr.etag = ti.etag;
+                  todoRemote.push(pr);
+                }
               }
-            } catch (e) {
-              LogUtil.write(`待办 GET 失败(跳过) ${ti.href}`);
+            } else {
+              // 标准服务器：保留原来的逐条 GET 正文，一个字不改
+              for (const ti of todoItems) {
+                try {
+                  const raw: string = await DavClient.getRawStrict(ti.href, auth);
+                  const parsed: RemoteEvent[] = IcsUtil.parseTodos(raw);
+                  for (const pr of parsed) {
+                    pr.etag = ti.etag;
+                    todoRemote.push(pr);
+                  }
+                } catch (e) {
+                  LogUtil.write(`待办 GET 失败(跳过) ${ti.href}`);
+                }
+              }
             }
-          }
-          if (todoRemote.length > 0) {
+            if (todoRemote.length > 0) {
             await EventDb.applyRemote(context, calKey, href, todoRemote, true);
             LogUtil.write(`日历本[${i}]「${calName}」待办同步：${todoRemote.length} 条`);
           }
@@ -283,53 +299,91 @@ export class SyncEngine {
         needFetch.push(it);
       }
       LogUtil.write(`日历本[${i}]「${calName}」复用判定：uid 命中 ${hitUid}、etag 兜底命中 ${hitEtag}、需补拉 ${needFetch.length}（共 ${items.length}）`);
-      // 并发 GET 补拉（每批 5 个），避免全量重拉时串行请求超时
-      const batchSize: number = 5;
-      for (let b: number = 0; b < needFetch.length; b += batchSize) {
-        const batch: RemoteItem[] = needFetch.slice(b, b + batchSize);
-        const results: RemoteEvent[][] = await Promise.all(batch.map(async (it: RemoteItem): Promise<RemoteEvent[]> => {
-          const url: string = it.href.startsWith('http') ? it.href : origin + it.href;
+        // ⭐ 飞书专线：只对该域名切换正文通道，其它服务器保持 GET 不变。
+        //   只识别 feishu.cn/larkoffice.com，钉钉/群晖/Nextcloud 不受影响。
+        const isFeishu: boolean = /feishu\.cn|larkoffice\.com/i.test(acc.serverUrl);
+        if (isFeishu) {
+          LogUtil.write('飞书账号：日程正文改用 calendar-multiget 批量拉取');
+        }
+        if (isFeishu) {
+          // 飞书：multiget 一次批量取回正文（单资源 GET 会 403）。
+          // 空 needFetch 时 reportMultiget 内部直接返回 []，不会发多余请求。
           try {
-            const raw: string = await DavClient.getRaw(url, auth);
-            if (!raw.startsWith('BEGIN:VCALENDAR')) {
-              return [];
-            }
-            const resUid: string = SyncEngine.resUidFromHref(it.href);
-            // ⭐ REMOTE_PATH 服务器真实资源文件名（href 末段，已含 URL 编码）。
-            //    绝不能用 `encodeURIComponent(uid) + '.ics'` 去猜：
-            //    家书 CalDav.php 用 preg_replace('/[^A-Za-z0-9._-]/','_',uid) 生成文件名，
-            //    UID `movie-188@familybook` 的真实资源是 `movie-188_familybook.ics`。
-            //    猜错 ⇒ DELETE/PUT 打到不存在的路径 ⇒ 404，服务器上删不掉、或写出重复资源。
-            const fileName: string = it.href.substring(it.href.lastIndexOf('/') + 1);
-            const parsed: RemoteEvent[] = IcsUtil.parse(raw);
-            const out: RemoteEvent[] = [];
-            for (const r of parsed) {
-              if (r.uid === 'syncprobe') {
-                continue; // 写权限探测资源（万一删除失败），不入库展示
+            const withIcs: RemoteItem[] = await DavClient.reportMultiget(href, needFetch, auth);
+            for (const it of withIcs) {
+              const resUid: string = SyncEngine.resUidFromHref(it.href);
+              const fileName: string = it.href.substring(it.href.lastIndexOf('/') + 1);
+              const parsed: RemoteEvent[] = IcsUtil.parse(it.ics);
+              if (parsed.length === 0) {
+                parseFail++;
+                continue;
               }
-              if (r.uid === '') {
-                r.uid = resUid;
+              fetched++;
+              for (const r of parsed) {
+                if (r.uid === 'syncprobe') {
+                  continue; // 写权限探测资源，不入库展示
+                }
+                if (r.uid === '') {
+                  r.uid = resUid; // 空 UID 用资源名兜底
+                }
+                r.remotePath = fileName; // 服务器真实资源文件名，供后续 DELETE/PUT 用
+                r.etag = it.etag;
+                remote.push(r);
               }
-              r.remotePath = fileName;
-              r.etag = it.etag;
-              out.push(r);
             }
-            return out;
           } catch (err) {
-            return [];
+            LogUtil.write(`飞书 multiget 失败：${(err as BusinessError).message ?? ''}`);
           }
-        }));
-        for (const arr of results) {
-          if (arr.length === 0) {
-            parseFail++;
-          } else {
-            fetched++;
-            for (const r of arr) {
-              remote.push(r);
+        } else {
+          // 标准服务器：以下整个 for 循环原文原样保留，一个字不改
+          // 并发 GET 补拉（每批 5 个），避免全量重拉时串行请求超时
+          const batchSize: number = 5;
+          for (let b: number = 0; b < needFetch.length; b += batchSize) {
+            const batch: RemoteItem[] = needFetch.slice(b, b + batchSize);
+            const results: RemoteEvent[][] = await Promise.all(batch.map(async (it: RemoteItem): Promise<RemoteEvent[]> => {
+              const url: string = it.href.startsWith('http') ? it.href : origin + it.href;
+              try {
+                const raw: string = await DavClient.getRaw(url, auth);
+                if (!raw.startsWith('BEGIN:VCALENDAR')) {
+                  return [];
+                }
+                const resUid: string = SyncEngine.resUidFromHref(it.href);
+                // ⭐ REMOTE_PATH 服务器真实资源文件名（href 末段，已含 URL 编码）。
+                //    绝不能用 `encodeURIComponent(uid) + '.ics'` 去猜：
+                //    家书 CalDav.php 用 preg_replace('/[^A-Za-z0-9._-]/','_',uid) 生成文件名，
+                //    UID `movie-188@familybook` 的真实资源是 `movie-188_familybook.ics`。
+                //    猜错 ⇒ DELETE/PUT 打到不存在的路径 ⇒ 404，服务器上删不掉、或写出重复资源。
+                const fileName: string = it.href.substring(it.href.lastIndexOf('/') + 1);
+                const parsed: RemoteEvent[] = IcsUtil.parse(raw);
+                const out: RemoteEvent[] = [];
+                for (const r of parsed) {
+                  if (r.uid === 'syncprobe') {
+                    continue; // 写权限探测资源（万一删除失败），不入库展示
+                  }
+                  if (r.uid === '') {
+                    r.uid = resUid;
+                  }
+                  r.remotePath = fileName;
+                  r.etag = it.etag;
+                  out.push(r);
+                }
+                return out;
+              } catch (err) {
+                return [];
+              }
+            }));
+            for (const arr of results) {
+              if (arr.length === 0) {
+                parseFail++;
+              } else {
+                fetched++;
+                for (const r of arr) {
+                  remote.push(r);
+                }
+              }
             }
           }
         }
-      }
       if (parseFail > 0) {
         LogUtil.write(`日历本[${i}]「${calName}」有 ${parseFail} 个资源拉取/解析失败`);
       }
@@ -338,7 +392,6 @@ export class SyncEngine {
       LogUtil.write(`日历本[${i}]「${calName}」日程落库完成：${stat}，耗时 ${Math.round((Date.now() - t1) / 1000)} 秒`);
       changed += remote.length;
       } // end else（非纯待办本才跑 event 通道）
-
       // 3) 拉取该日历本下的待办（VTODO，只读展示，拉取失败不影响日程同步）
       try {
         const todoItems = await DavClient.reportTodos(href, auth);
@@ -538,12 +591,27 @@ export class SyncEngine {
       LogUtil.write(`PROPFIND 颜色/权限失败(继续探测写权限): ${e.message}`);
     }
     for (let i = 0; i < acc.calendarHrefs.length; i++) {
-      const target: string = acc.calendarHrefs[i];
-      // 用规范化后的路径比对：兼容「绝对 URL vs 纯路径」「URL 编码差异」「尾斜杠有无」，
-      // 否则新加入的日历本匹配不上 → 服务器颜色取不回来，界面只能退回调色板色（表现为"颜色不对"）
+      let target: string = acc.calendarHrefs[i];
       const targetNorm: string = DavClient.normalizeHref(target);
-      const found = entries.find((e: DavColorEntry): boolean =>
-        DavClient.normalizeHref(e.href) === targetNorm);
+      let found: DavColorEntry | undefined = entries.find((e: DavColorEntry): boolean =>
+      DavClient.normalizeHref(e.href) === targetNorm);
+      if (found === undefined) {
+        const looseTarget: string = DavClient.normalizeHref(target).replace(/\//g, '');
+        const looseFound: DavColorEntry | undefined = entries.find((e: DavColorEntry): boolean =>
+        DavClient.normalizeHref(e.href).replace(/\//g, '') === looseTarget);
+        if (looseFound !== undefined) {
+          found = looseFound;
+          const originMatch = /https?:\/\/[^/]+/i.exec(target);
+          const origin: string = originMatch !== null ? originMatch[0] : '';
+          const realHref: string = found.href.startsWith('http') ? found.href : origin + found.href;
+          if (realHref !== target) {
+            LogUtil.write(`日历本[${i}] URL 纠正(粘连缺斜杠)：${target} → ${realHref}`);
+            acc.calendarHrefs[i] = realHref;   // 写回内存，调用方据 changed 落盘
+            target = realHref;                 // 本轮后续 probeWritable 也用正确路径
+            changed = true;                    // 触发落盘，一劳永逸
+          }
+        }
+      }
       if (found !== undefined && found.color !== '') {
         while (acc.calendarColors.length <= i) {
           acc.calendarColors.push('');

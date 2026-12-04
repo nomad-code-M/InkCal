@@ -173,6 +173,11 @@ export class DavClient {
    * 网络/解析异常向上抛出由调用方决定提示文案；仅"HTTP 状态码非成功"经 statusCode 返回。
    */
   static async listCalendars(serverUrl: string, auth: string): Promise<DavCalendarDiscovery> {
+    let reqUrl: string = serverUrl.trim();
+    if (!reqUrl.endsWith('/')) {
+      reqUrl += '/';
+      LogUtil.write(`listCalendars 补齐 principal 尾斜杠：${serverUrl} → ${reqUrl}`);
+    }
     const requestBody: string = '<?xml version="1.0" encoding="utf-8"?>' +
       '<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" ' +
       'xmlns:ical="http://apple.com/ns/ical/"><d:prop>' +
@@ -182,7 +187,7 @@ export class DavClient {
     const httpRequest = http.createHttp();
     const out = new DavCalendarDiscovery();
     try {
-      const resp: http.HttpResponse = await httpRequest.request(serverUrl, {
+      const resp: http.HttpResponse = await httpRequest.request(reqUrl, {
         method: 'PROPFIND' as http.RequestMethod,
         header: {
           'Authorization': auth,
@@ -195,7 +200,7 @@ export class DavClient {
         readTimeout: 15000
       });
       out.statusCode = resp.responseCode;
-      LogUtil.write(`HTTP PROPFIND(日历本) ${serverUrl} → ${resp.responseCode}`);
+      LogUtil.write(`HTTP PROPFIND(日历本) ${reqUrl} → ${resp.responseCode}`);
       if (resp.responseCode !== 207 && resp.responseCode !== 200) {
         return out;
       }
@@ -408,17 +413,28 @@ export class DavClient {
     return DavClient.reportComponents(href, auth, 'VEVENT', '');
   }
 
-  /**
-   * REPORT calendar-query：仅拉取 href + getetag（不含 calendar-data）。
-   * 部分服务器（如群晖）的 REPORT calendar-data 会剥离 VALARM 导致提醒丢失，
-   * 因此数据改为对变更资源逐个 GET 补拉（GET 返回完整 ICS）。
-   */
   static async reportEtags(href: string, auth: string): Promise<RemoteItem[]> {
+    // 日程指纹查询：固定查 VEVENT，复用通用实现（对外接口不变）
+    return DavClient.reportEtagsByComp(href, auth, 'VEVENT');
+  }
+
+  /** 待办指纹查询：飞书对 VTODO 的 calendar-data 请求返回空，正文须改走 multiget */
+  static async reportTodoEtags(href: string, auth: string): Promise<RemoteItem[]> {
+    // VTODO 只取 href + etag，供问题 4 的 multiget 补正文使用
+    return DavClient.reportEtagsByComp(href, auth, 'VTODO');
+  }
+
+  /**
+   * 按组件类型只取 href + getetag（不含 calendar-data）。
+   * compName: 'VEVENT' 日程 / 'VTODO' 待办 —— 由调用方决定查哪类资源。
+   * 原 reportEtags 的函数体原样搬到这里，仅把写死的 VEVENT 与日志名改为入参。
+   */
+  private static async reportEtagsByComp(href: string, auth: string, compName: string): Promise<RemoteItem[]> {
     const body: string = '<?xml version="1.0" encoding="utf-8"?>' +
       '<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
       '<d:prop><d:getetag/></d:prop>' +
       '<c:filter><c:comp-filter name="VCALENDAR">' +
-      '<c:comp-filter name="VEVENT">' +
+      `<c:comp-filter name="${compName}">` +          // 由入参决定查日程还是待办
       '</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
     const httpRequest = http.createHttp();
     try {
@@ -434,7 +450,7 @@ export class DavClient {
         connectTimeout: 10000,
         readTimeout: 30000
       });
-      LogUtil.write(`HTTP REPORT(etag) ${href} → ${resp.responseCode}`);
+      LogUtil.write(`HTTP REPORT(etag/${compName}) ${href} → ${resp.responseCode}`);
       if (resp.responseCode < 200 || resp.responseCode >= 300) {
         throw new DavHttpError(resp.responseCode, `服务器返回状态码 ${resp.responseCode}`);
       }
@@ -450,14 +466,30 @@ export class DavClient {
           continue;
         }
         const item = new RemoteItem();
-        item.href = resHref;
-        item.etag = DavClient.extractTag(block, 'getetag').replace(/"/g, '');
+        item.href = resHref;      // 资源路径（待补正文）
+        item.etag = DavClient.extractTag(block, 'getetag').replace(/"/g, ''); // ETag 指纹
         items.push(item);
       }
       return items;
     } finally {
       httpRequest.destroy();
     }
+  }
+
+  static async reportMultiget(collectionHref: string, items: RemoteItem[], auth: string): Promise<RemoteItem[]> {
+    if (items.length === 0) {
+      return [];
+    }
+    let body: string = '<?xml version="1.0" encoding="utf-8"?>' +
+      '<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
+      '<d:prop><d:getetag/><c:calendar-data/></d:prop>';
+    for (const it of items) {
+      const esc: string = it.href.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      body += `<d:href>${esc}</d:href>`;
+    }
+    body += '</c:calendar-multiget>';
+    LogUtil.write(`REPORT(multiget) 请求 ${items.length} 个资源，body 长度 ${body.length}`);
+    return DavClient.reportRaw(collectionHref, auth, body, 'MULTIGET');
   }
 
   /** REPORT calendar-query：拉取某日历本内所有 VTODO 待办（不限时间范围，量小） */
@@ -553,8 +585,6 @@ export class DavClient {
       }
       const xml: string = resp.result as string;
       LogUtil.write(`HTTP REPORT(${compName}) 响应体 ${xml.length} 字符`);
-      LogUtil.write(`REPORT-诊断(${compName}) 前200字符: ${xml.substring(0, 200)}`);
-      LogUtil.write(`REPORT-诊断(${compName}) 含VTODO=${xml.indexOf('BEGIN:VTODO') >= 0} 含VEVENT=${xml.indexOf('BEGIN:VEVENT') >= 0} 响应数=${(xml.match(/<[\w-]*:?response[\s>]/gi) || []).length}`);
       const originMatch = /https?:\/\/[^/]+/i.exec(href);
       const origin: string = originMatch !== null ? originMatch[0] : '';
       const items: RemoteItem[] = [];
@@ -580,13 +610,6 @@ export class DavClient {
         item.ics = DavClient.unescapeXmlEntities(
           block.substring(start, end + 'END:VCALENDAR'.length));
         items.push(item);
-      }
-      LogUtil.write(`诊断 blocks=${blocks.length} items=${items.length} xml长=${xml.length}`);
-      for (let bi = 0; bi < blocks.length; bi++) {
-        const bb: string = blocks[bi];
-        if (!/<[\w-]*:?response[\s>]/i.test(bb)) { continue; }
-        const h: string = DavClient.extractTag(bb, "href");
-        LogUtil.write(`诊断 block${bi} len=${bb.length} href=[${h.substring(0,50)}] VCAL=${bb.indexOf("BEGIN:VCALENDAR")>=0} VTODO=${bb.indexOf("BEGIN:VTODO")>=0}`);
       }
       return items;
     } finally {
@@ -676,11 +699,14 @@ export class DavClient {
     if (s.indexOf('&') < 0) {
       return s;
     }
-    return s.replace(/&lt;/g, '<')
+    const out: string = s
+      .replace(/&#x[Dd];/g, '\r')   // &#xD; = 回车 CR
+      .replace(/&#x[Aa];/g, '\n')   // &#xA; = 换行 LF
+      .replace(/&#39;/g, "'");      // &#39; = 单引号（PRODID/DESCRIPTION 里出现）
+    return out.replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'")
-      // &amp; 必须最后替换，否则 "&amp;lt;" 会被错误还原成 "<"
       .replace(/&amp;/g, '&');
   }
 
